@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+
 import 'database/database_helper.dart';
+import 'services/receipt_service.dart';
 import 'utils/currency_helper.dart';
 import 'utils/date_helper.dart';
 
@@ -42,6 +44,38 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
     }).toList();
   }
 
+  Future<void> showReceiptPreview(Map<String, dynamic> order) async {
+    final orderId = (order['id'] as num).toInt();
+    final items = await DatabaseHelper.instance.getOrderItemsByOrderId(orderId);
+    final receiptText = await ReceiptService.buildReceiptText(
+      order: order,
+      items: items,
+    );
+
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Preview Struk'),
+          content: SingleChildScrollView(
+            child: SelectableText(
+              receiptText,
+              style: const TextStyle(fontFamily: 'monospace'),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Tutup'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Future<void> openOrderDetail(Map<String, dynamic> order) async {
     final orderId = (order['id'] as num).toInt();
     final items = await DatabaseHelper.instance.getOrderItemsByOrderId(orderId);
@@ -64,6 +98,8 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                   Text(
                       'Tanggal: ${formatDateTime(order['created_at'].toString())}'),
                   const SizedBox(height: 8),
+                  Text('Kasir: ${order['cashier_name'] ?? '-'}'),
+                  const SizedBox(height: 8),
                   Text('Metode bayar: ${order['payment_method']}'),
                   const SizedBox(height: 8),
                   Text(
@@ -78,10 +114,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                   const SizedBox(height: 8),
                   const Text(
                     'Item Pesanan',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                   ),
                   const SizedBox(height: 8),
                   ...items.map((item) {
@@ -92,9 +125,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                     return Card(
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
+                            horizontal: 12, vertical: 4),
                         title: Text(item['menu_name'].toString()),
                         subtitle: Text('$qty x ${formatRupiah(price)}'),
                         trailing: Text(formatRupiah(subtotal)),
@@ -130,6 +161,10 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
             ),
           ),
           actions: [
+            TextButton(
+              onPressed: () => showReceiptPreview(order),
+              child: const Text('Preview Struk'),
+            ),
             ElevatedButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('Tutup'),
@@ -150,18 +185,9 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
           border: OutlineInputBorder(),
         ),
         items: const [
-          DropdownMenuItem(
-            value: 'ALL',
-            child: Text('Semua'),
-          ),
-          DropdownMenuItem(
-            value: 'CASH',
-            child: Text('Cash'),
-          ),
-          DropdownMenuItem(
-            value: 'QRIS',
-            child: Text('QRIS'),
-          ),
+          DropdownMenuItem(value: 'ALL', child: Text('Semua')),
+          DropdownMenuItem(value: 'CASH', child: Text('Cash')),
+          DropdownMenuItem(value: 'QRIS', child: Text('QRIS')),
         ],
         onChanged: (value) {
           setState(() {
@@ -197,17 +223,14 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
 
                 if (snapshot.hasError) {
                   return Center(
-                    child: Text('Terjadi error: ${snapshot.error}'),
-                  );
+                      child: Text('Terjadi error: ${snapshot.error}'));
                 }
 
                 final orders = snapshot.data ?? [];
                 final filteredOrders = applyPaymentFilter(orders);
 
                 if (filteredOrders.isEmpty) {
-                  return const Center(
-                    child: Text('Belum ada transaksi'),
-                  );
+                  return const Center(child: Text('Belum ada transaksi'));
                 }
 
                 return ListView.builder(
@@ -219,17 +242,16 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                     return Card(
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
+                            horizontal: 12, vertical: 8),
                         title: Text(order['invoice_number'].toString()),
                         subtitle: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const SizedBox(height: 4),
                             Text(
-                              formatDateTime(order['created_at'].toString()),
-                            ),
+                                formatDateTime(order['created_at'].toString())),
+                            const SizedBox(height: 4),
+                            Text('Kasir: ${order['cashier_name'] ?? '-'}'),
                             const SizedBox(height: 4),
                             Text('Metode: ${order['payment_method']}'),
                             const SizedBox(height: 4),
@@ -243,17 +265,14 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                             Text(
                               formatRupiah(
                                   (order['total_amount'] as num).toInt()),
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                              ),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.bold),
                             ),
                             const SizedBox(height: 6),
                             const Text(
                               'Lihat Detail',
-                              style: TextStyle(
-                                color: Colors.blue,
-                                fontSize: 12,
-                              ),
+                              style:
+                                  TextStyle(color: Colors.blue, fontSize: 12),
                             ),
                           ],
                         ),

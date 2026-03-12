@@ -35,6 +35,8 @@ dependencies:
   pdf: ^3.11.3
   intl: ^0.20.2
   open_filex: ^4.7.0
+  print_bluetooth_thermal: ^1.1.9
+  esc_pos_utils_plus: ^2.0.4
 
 
   # The following adds the Cupertino Icons font to your application.

@@ -1,9 +1,15 @@
 import 'package:flutter/material.dart';
+
 import 'database/database_helper.dart';
 import 'menu_page.dart';
-import 'utils/currency_helper.dart';
 import 'order_history_page.dart';
+import 'printer_page.dart';
 import 'report_page.dart';
+import 'services/printer_service.dart';
+import 'services/receipt_service.dart';
+import 'settings_page.dart';
+import 'users_page.dart';
+import 'utils/currency_helper.dart';
 
 class CartItem {
   final int menuId;
@@ -23,6 +29,16 @@ class CartItem {
   int get subtotal => price * qty;
 }
 
+class _CheckoutDialogAction {
+  final bool openPreview;
+  final bool printBluetooth;
+
+  const _CheckoutDialogAction({
+    this.openPreview = false,
+    this.printBluetooth = false,
+  });
+}
+
 class CashierPage extends StatefulWidget {
   const CashierPage({super.key});
 
@@ -34,14 +50,44 @@ class _CashierPageState extends State<CashierPage> {
   late Future<List<Map<String, dynamic>>> futureMenus;
   final List<CartItem> cart = [];
 
+  String storeName = 'ULU COFFE';
+  String activeUserName = 'User';
+  String activeUserRole = 'cashier';
+
+  bool _isPaymentDialogOpen = false;
+  bool _isCheckoutProcessing = false;
+  bool _isSuccessDialogOpen = false;
+  bool _isBluetoothPrintProcessing = false;
+
+  bool get isAdmin => activeUserRole == 'admin';
+
   @override
   void initState() {
     super.initState();
     loadMenus();
+    loadAppInfo();
   }
 
   void loadMenus() {
     futureMenus = DatabaseHelper.instance.getActiveMenus();
+  }
+
+  Future<void> loadAppInfo() async {
+    final settings = await DatabaseHelper.instance.getAppSettings();
+
+    if (!mounted) return;
+
+    setState(() {
+      storeName = settings['store_name'].toString();
+
+      final sessionUserName =
+          settings['active_user_name']?.toString().trim() ?? '';
+      final sessionUserRole =
+          settings['active_user_role']?.toString().trim() ?? '';
+
+      activeUserName = sessionUserName.isEmpty ? 'User' : sessionUserName;
+      activeUserRole = sessionUserRole.isEmpty ? 'cashier' : sessionUserRole;
+    });
   }
 
   void refreshMenus() {
@@ -51,6 +97,8 @@ class _CashierPageState extends State<CashierPage> {
   }
 
   void addToCart(Map<String, dynamic> menu) {
+    if (_isCheckoutProcessing || _isBluetoothPrintProcessing) return;
+
     final menuId = (menu['id'] as num).toInt();
     final index = cart.indexWhere((item) => item.menuId == menuId);
 
@@ -71,12 +119,16 @@ class _CashierPageState extends State<CashierPage> {
   }
 
   void increaseQty(CartItem item) {
+    if (_isCheckoutProcessing || _isBluetoothPrintProcessing) return;
+
     setState(() {
       item.qty += 1;
     });
   }
 
   void decreaseQty(CartItem item) {
+    if (_isCheckoutProcessing || _isBluetoothPrintProcessing) return;
+
     setState(() {
       if (item.qty > 1) {
         item.qty -= 1;
@@ -87,6 +139,8 @@ class _CashierPageState extends State<CashierPage> {
   }
 
   void removeItem(CartItem item) {
+    if (_isCheckoutProcessing || _isBluetoothPrintProcessing) return;
+
     setState(() {
       cart.remove(item);
     });
@@ -112,9 +166,7 @@ class _CashierPageState extends State<CashierPage> {
   Future<void> openMenuManagement() async {
     await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const MenuPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const MenuPage()),
     );
 
     refreshMenus();
@@ -123,51 +175,198 @@ class _CashierPageState extends State<CashierPage> {
   Future<void> openOrderHistory() async {
     await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const OrderHistoryPage(),
-      ),
+      MaterialPageRoute(builder: (_) => const OrderHistoryPage()),
     );
   }
 
-  Future<void> completeCheckout({
-    required String paymentMethod,
-    required int amountPaid,
-    required int changeAmount,
-  }) async {
-    final invoiceNumber = generateInvoiceNumber();
+  Future<void> openReportPage() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const ReportPage()),
+    );
+  }
 
-    final items = cart.map((item) {
-      return {
-        'menu_id': item.menuId,
-        'menu_name': item.name,
-        'price': item.price,
-        'qty': item.qty,
-        'subtotal': item.subtotal,
-      };
-    }).toList();
+  Future<void> openSettingsPage() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsPage()),
+    );
 
-    await DatabaseHelper.instance.createOrder(
-      invoiceNumber: invoiceNumber,
-      totalAmount: totalAmount,
-      totalItem: totalItems,
-      paymentMethod: paymentMethod,
-      amountPaid: amountPaid,
-      changeAmount: changeAmount,
+    await loadAppInfo();
+  }
+
+  Future<void> openUsersPage() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const UsersPage()),
+    );
+  }
+
+  Future<void> openPrinterPage() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const PrinterPage()),
+    );
+  }
+
+  Future<void> logoutUser() async {
+    if (_isCheckoutProcessing ||
+        _isPaymentDialogOpen ||
+        _isSuccessDialogOpen ||
+        _isBluetoothPrintProcessing) {
+      return;
+    }
+
+    final shouldLogout = await showDialog<bool>(
+          context: context,
+          builder: (context) {
+            return AlertDialog(
+              title: const Text('Logout'),
+              content: const Text('Keluar dari akun sekarang?'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Batal'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Keluar'),
+                ),
+              ],
+            );
+          },
+        ) ??
+        false;
+
+    if (!shouldLogout) return;
+
+    await DatabaseHelper.instance.clearActiveUserSession();
+
+    if (!mounted) return;
+
+    Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false);
+  }
+
+  Future<void> showReceiptPreviewByOrderId(int orderId) async {
+    final order = await DatabaseHelper.instance.getOrderById(orderId);
+    if (order == null || !mounted) return;
+
+    final items = await DatabaseHelper.instance.getOrderItemsByOrderId(orderId);
+    if (!mounted) return;
+
+    final receiptText = await ReceiptService.buildReceiptText(
+      order: order,
       items: items,
     );
 
     if (!mounted) return;
 
-    final totalBayar = totalAmount;
-    final jumlahItem = totalItems;
-
-    setState(() {
-      cart.clear();
-    });
-
-    showDialog(
+    await showDialog(
       context: context,
       builder: (context) {
+        return AlertDialog(
+          title: const Text('Preview Struk'),
+          content: SingleChildScrollView(
+            child: SelectableText(
+              receiptText,
+              style: const TextStyle(fontFamily: 'monospace'),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Tutup'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> printReceiptBluetooth(
+    int orderId, {
+    bool showSuccessMessage = true,
+    bool showFailureMessage = true,
+  }) async {
+    if (_isBluetoothPrintProcessing) return;
+
+    setState(() {
+      _isBluetoothPrintProcessing = true;
+    });
+
+    try {
+      final settings = await DatabaseHelper.instance.getAppSettings();
+      final printerMac = settings['printer_mac'].toString().trim();
+
+      if (printerMac.isEmpty) {
+        if (mounted && showFailureMessage) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Printer Bluetooth belum dipilih')),
+          );
+        }
+        return;
+      }
+
+      bool connected = await PrinterService.isConnected();
+      if (!connected) {
+        connected = await PrinterService.connect(printerMac);
+      }
+
+      if (!connected) {
+        if (mounted && showFailureMessage) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Gagal konek ke printer Bluetooth')),
+          );
+        }
+        return;
+      }
+
+      final result = await PrinterService.printOrderById(orderId);
+
+      if (!mounted) return;
+
+      if (result) {
+        if (showSuccessMessage) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Struk berhasil dicetak')),
+          );
+        }
+      } else {
+        if (showFailureMessage) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Gagal mencetak struk')),
+          );
+        }
+      }
+    } finally {
+      if (!mounted) return;
+
+      setState(() {
+        _isBluetoothPrintProcessing = false;
+      });
+    }
+  }
+
+  Future<void> _showCheckoutSuccessDialog({
+    required String invoiceNumber,
+    required String paymentMethod,
+    required int amountPaid,
+    required int changeAmount,
+    required int jumlahItem,
+    required int totalBayar,
+    required int orderId,
+    required bool autoPrintEnabled,
+  }) async {
+    if (!mounted) return;
+    if (_isSuccessDialogOpen) return;
+
+    _isSuccessDialogOpen = true;
+    _CheckoutDialogAction result = const _CheckoutDialogAction();
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
         return AlertDialog(
           title: const Text('Checkout Berhasil'),
           content: Column(
@@ -175,6 +374,10 @@ class _CashierPageState extends State<CashierPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('Invoice: $invoiceNumber'),
+              const SizedBox(height: 8),
+              Text('User: $activeUserName'),
+              const SizedBox(height: 8),
+              Text('Role: ${isAdmin ? 'Admin' : 'Kasir'}'),
               const SizedBox(height: 8),
               Text('Metode bayar: $paymentMethod'),
               const SizedBox(height: 8),
@@ -185,180 +388,324 @@ class _CashierPageState extends State<CashierPage> {
               Text('Uang diterima: ${formatRupiah(amountPaid)}'),
               const SizedBox(height: 8),
               Text('Kembalian: ${formatRupiah(changeAmount)}'),
+              if (autoPrintEnabled) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Auto print aktif. Jika tidak pilih aksi lain, struk akan dicetak setelah dialog ditutup.',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ],
             ],
           ),
           actions: [
+            TextButton(
+              onPressed: () {
+                result = const _CheckoutDialogAction(openPreview: true);
+                Navigator.of(dialogContext).pop();
+              },
+              child: const Text('Preview Struk'),
+            ),
+            TextButton(
+              onPressed: () {
+                result = const _CheckoutDialogAction(printBluetooth: true);
+                Navigator.of(dialogContext).pop();
+              },
+              child: const Text('Print Bluetooth'),
+            ),
             ElevatedButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () => Navigator.of(dialogContext).pop(),
               child: const Text('OK'),
             ),
           ],
         );
       },
     );
+
+    _isSuccessDialogOpen = false;
+
+    if (!mounted) return;
+
+    if (result.openPreview) {
+      await showReceiptPreviewByOrderId(orderId);
+      return;
+    }
+
+    if (result.printBluetooth) {
+      await printReceiptBluetooth(orderId);
+      return;
+    }
+
+    if (autoPrintEnabled) {
+      await printReceiptBluetooth(
+        orderId,
+        showSuccessMessage: false,
+        showFailureMessage: true,
+      );
+    }
+  }
+
+  Future<void> completeCheckout({
+    required String paymentMethod,
+    required int amountPaid,
+    required int changeAmount,
+  }) async {
+    if (_isCheckoutProcessing) return;
+    if (cart.isEmpty) return;
+
+    setState(() {
+      _isCheckoutProcessing = true;
+    });
+
+    try {
+      final currentCart = cart.map((item) {
+        return {
+          'menu_id': item.menuId,
+          'menu_name': item.name,
+          'price': item.price,
+          'qty': item.qty,
+          'subtotal': item.subtotal,
+        };
+      }).toList();
+
+      final currentTotalAmount = totalAmount;
+      final currentTotalItems = totalItems;
+      final invoiceNumber = generateInvoiceNumber();
+      final settings = await DatabaseHelper.instance.getAppSettings();
+      final autoPrintEnabled =
+          (settings['auto_print_receipt'] as num?)?.toInt() == 1;
+
+      final orderId = await DatabaseHelper.instance.createOrder(
+        invoiceNumber: invoiceNumber,
+        totalAmount: currentTotalAmount,
+        totalItem: currentTotalItems,
+        paymentMethod: paymentMethod,
+        amountPaid: amountPaid,
+        changeAmount: changeAmount,
+        cashierName: activeUserName,
+        items: currentCart,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        cart.clear();
+        _isCheckoutProcessing = false;
+      });
+
+      await _showCheckoutSuccessDialog(
+        invoiceNumber: invoiceNumber,
+        paymentMethod: paymentMethod,
+        amountPaid: amountPaid,
+        changeAmount: changeAmount,
+        jumlahItem: currentTotalItems,
+        totalBayar: currentTotalAmount,
+        orderId: orderId,
+        autoPrintEnabled: autoPrintEnabled,
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _isCheckoutProcessing = false;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Checkout gagal: $e')),
+      );
+    }
   }
 
   Future<void> showPaymentDialog() async {
     if (cart.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Keranjang masih kosong'),
-        ),
+        const SnackBar(content: Text('Keranjang masih kosong')),
       );
       return;
     }
 
-    String paymentMethod = 'CASH';
+    if (_isPaymentDialogOpen ||
+        _isCheckoutProcessing ||
+        _isSuccessDialogOpen ||
+        _isBluetoothPrintProcessing) {
+      return;
+    }
+
+    _isPaymentDialogOpen = true;
     final TextEditingController amountPaidController = TextEditingController();
 
-    await showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setStateDialog) {
-            final int amountPaid = paymentMethod == 'QRIS'
-                ? totalAmount
-                : int.tryParse(amountPaidController.text) ?? 0;
+    try {
+      final paymentResult = await showDialog<Map<String, dynamic>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) {
+          String paymentMethod = 'CASH';
+          bool isSubmitting = false;
+          String? errorText;
 
-            final int changeAmount = amountPaid - totalAmount;
-            final bool isCash = paymentMethod == 'CASH';
+          return StatefulBuilder(
+            builder: (context, setStateDialog) {
+              final int amountPaid = paymentMethod == 'QRIS'
+                  ? totalAmount
+                  : int.tryParse(amountPaidController.text) ?? 0;
 
-            return AlertDialog(
-              title: const Text('Pembayaran'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Total bayar: ${formatRupiah(totalAmount)}'),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                      value: paymentMethod,
-                      decoration: const InputDecoration(
-                        labelText: 'Metode Pembayaran',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'CASH',
-                          child: Text('Cash'),
+              final int changeAmount = amountPaid - totalAmount;
+              final bool isCash = paymentMethod == 'CASH';
+
+              Future<void> submit() async {
+                if (isSubmitting) return;
+
+                final int finalAmountPaid = paymentMethod == 'QRIS'
+                    ? totalAmount
+                    : int.tryParse(amountPaidController.text) ?? 0;
+
+                final int finalChange = finalAmountPaid - totalAmount;
+
+                if (paymentMethod == 'CASH') {
+                  if (amountPaidController.text.trim().isEmpty) {
+                    setStateDialog(() {
+                      errorText = 'Uang pembeli wajib diisi';
+                    });
+                    return;
+                  }
+
+                  if (finalAmountPaid < totalAmount) {
+                    setStateDialog(() {
+                      errorText = 'Uang pembeli kurang';
+                    });
+                    return;
+                  }
+                }
+
+                setStateDialog(() {
+                  isSubmitting = true;
+                  errorText = null;
+                });
+
+                if (!dialogContext.mounted) return;
+
+                Navigator.of(dialogContext).pop({
+                  'payment_method': paymentMethod,
+                  'amount_paid': finalAmountPaid,
+                  'change_amount': finalChange < 0 ? 0 : finalChange,
+                });
+              }
+
+              return AlertDialog(
+                title: const Text('Pembayaran'),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('User aktif: $activeUserName'),
+                      const SizedBox(height: 4),
+                      Text('Role: ${isAdmin ? 'Admin' : 'Kasir'}'),
+                      const SizedBox(height: 12),
+                      Text('Total bayar: ${formatRupiah(totalAmount)}'),
+                      const SizedBox(height: 16),
+                      DropdownButtonFormField<String>(
+                        value: paymentMethod,
+                        decoration: const InputDecoration(
+                          labelText: 'Metode Pembayaran',
+                          border: OutlineInputBorder(),
                         ),
-                        DropdownMenuItem(
-                          value: 'QRIS',
-                          child: Text('QRIS'),
+                        items: const [
+                          DropdownMenuItem(value: 'CASH', child: Text('Cash')),
+                          DropdownMenuItem(value: 'QRIS', child: Text('QRIS')),
+                        ],
+                        onChanged: isSubmitting
+                            ? null
+                            : (value) {
+                                setStateDialog(() {
+                                  paymentMethod = value!;
+                                  errorText = null;
+                                  if (paymentMethod == 'QRIS') {
+                                    amountPaidController.text =
+                                        totalAmount.toString();
+                                  } else {
+                                    amountPaidController.clear();
+                                  }
+                                });
+                              },
+                      ),
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        controller: amountPaidController,
+                        keyboardType: TextInputType.number,
+                        enabled: isCash && !isSubmitting,
+                        decoration: InputDecoration(
+                          labelText: isCash
+                              ? 'Uang Pembeli'
+                              : 'Nominal Pembayaran QRIS',
+                          border: const OutlineInputBorder(),
+                        ),
+                        onChanged: (_) {
+                          setStateDialog(() {
+                            errorText = null;
+                          });
+                        },
+                        onFieldSubmitted: (_) {
+                          submit();
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Kembalian: ${formatRupiah(changeAmount < 0 ? 0 : changeAmount)}',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      if (paymentMethod == 'QRIS')
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            'Pembayaran QRIS diproses di luar aplikasi. Di aplikasi ini hanya dicatat sebagai lunas sesuai total transaksi.',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      if (errorText != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          errorText!,
+                          style: const TextStyle(color: Colors.red),
                         ),
                       ],
-                      onChanged: (value) {
-                        setStateDialog(() {
-                          paymentMethod = value!;
-                          if (paymentMethod == 'QRIS') {
-                            amountPaidController.text = totalAmount.toString();
-                          } else {
-                            amountPaidController.clear();
-                          }
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      controller: amountPaidController,
-                      keyboardType: TextInputType.number,
-                      enabled: isCash,
-                      decoration: InputDecoration(
-                        labelText:
-                            isCash ? 'Uang Pembeli' : 'Nominal Pembayaran QRIS',
-                        border: const OutlineInputBorder(),
-                      ),
-                      onChanged: (_) {
-                        setStateDialog(() {});
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Kembalian: ${formatRupiah(changeAmount < 0 ? 0 : changeAmount)}',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    if (isCash &&
-                        amountPaidController.text.isNotEmpty &&
-                        changeAmount < 0)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 8),
-                        child: Text(
-                          'Uang pembeli kurang',
-                          style: TextStyle(color: Colors.red),
-                        ),
-                      ),
-                    if (paymentMethod == 'QRIS')
-                      const Padding(
-                        padding: EdgeInsets.only(top: 8),
-                        child: Text(
-                          'Pembayaran QRIS diproses di luar aplikasi. Di aplikasi ini hanya dicatat sebagai lunas sesuai total transaksi.',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('Batal'),
-                ),
-                ElevatedButton(
-                  onPressed: () async {
-                    final int finalAmountPaid = paymentMethod == 'QRIS'
-                        ? totalAmount
-                        : int.tryParse(amountPaidController.text) ?? 0;
+                actions: [
+                  TextButton(
+                    onPressed: isSubmitting
+                        ? null
+                        : () => Navigator.of(dialogContext).pop(),
+                    child: const Text('Batal'),
+                  ),
+                  ElevatedButton(
+                    onPressed: isSubmitting ? null : submit,
+                    child: isSubmitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Proses Checkout'),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      );
 
-                    final int finalChange = finalAmountPaid - totalAmount;
+      if (!mounted || paymentResult == null) return;
 
-                    if (paymentMethod == 'CASH') {
-                      if (amountPaidController.text.trim().isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Uang pembeli wajib diisi'),
-                          ),
-                        );
-                        return;
-                      }
-
-                      if (finalAmountPaid < totalAmount) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Uang pembeli kurang'),
-                          ),
-                        );
-                        return;
-                      }
-                    }
-
-                    Navigator.pop(dialogContext);
-
-                    await completeCheckout(
-                      paymentMethod: paymentMethod,
-                      amountPaid: finalAmountPaid,
-                      changeAmount: finalChange < 0 ? 0 : finalChange,
-                    );
-                  },
-                  child: const Text('Proses Checkout'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Future<void> openReportPage() async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const ReportPage(),
-      ),
-    );
+      await completeCheckout(
+        paymentMethod: paymentResult['payment_method'].toString(),
+        amountPaid: (paymentResult['amount_paid'] as num).toInt(),
+        changeAmount: (paymentResult['change_amount'] as num).toInt(),
+      );
+    } finally {
+      amountPaidController.dispose();
+      _isPaymentDialogOpen = false;
+    }
   }
 
   Widget buildMenuGrid(List<Map<String, dynamic>> menus, bool isTablet) {
@@ -375,7 +722,9 @@ class _CashierPageState extends State<CashierPage> {
         final item = menus[index];
 
         return InkWell(
-          onTap: () => addToCart(item),
+          onTap: (_isCheckoutProcessing || _isBluetoothPrintProcessing)
+              ? null
+              : () => addToCart(item),
           child: Card(
             elevation: 3,
             child: Padding(
@@ -395,9 +744,7 @@ class _CashierPageState extends State<CashierPage> {
                   const SizedBox(height: 8),
                   Text(
                     item['category_name'].toString(),
-                    style: const TextStyle(
-                      color: Colors.grey,
-                    ),
+                    style: const TextStyle(color: Colors.grey),
                   ),
                   const Spacer(),
                   Text(
@@ -412,7 +759,10 @@ class _CashierPageState extends State<CashierPage> {
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
-                      onPressed: () => addToCart(item),
+                      onPressed:
+                          (_isCheckoutProcessing || _isBluetoothPrintProcessing)
+                              ? null
+                              : () => addToCart(item),
                       child: const Text('Tambah'),
                     ),
                   ),
@@ -426,31 +776,40 @@ class _CashierPageState extends State<CashierPage> {
   }
 
   Widget buildCartPanel() {
+    final disableAction = _isCheckoutProcessing ||
+        _isPaymentDialogOpen ||
+        _isSuccessDialogOpen ||
+        _isBluetoothPrintProcessing;
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.brown.shade50,
         border: Border(
-          left: BorderSide(
-            color: Colors.brown.shade200,
-          ),
+          left: BorderSide(color: Colors.brown.shade200),
         ),
       ),
       child: Column(
         children: [
-          const Text(
-            'Keranjang',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-            ),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Keranjang',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Chip(
+                label: Text(
+                  '$activeUserName • ${isAdmin ? 'Admin' : 'Kasir'}',
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           Expanded(
             child: cart.isEmpty
-                ? const Center(
-                    child: Text('Belum ada pesanan'),
-                  )
+                ? const Center(child: Text('Belum ada pesanan'))
                 : ListView.builder(
                     itemCount: cart.length,
                     itemBuilder: (context, index) {
@@ -476,17 +835,24 @@ class _CashierPageState extends State<CashierPage> {
                               Row(
                                 children: [
                                   IconButton(
-                                    onPressed: () => decreaseQty(item),
-                                    icon:
-                                        const Icon(Icons.remove_circle_outline),
+                                    onPressed: disableAction
+                                        ? null
+                                        : () => decreaseQty(item),
+                                    icon: const Icon(
+                                      Icons.remove_circle_outline,
+                                    ),
                                   ),
                                   Text(
                                     item.qty.toString(),
                                     style: const TextStyle(fontSize: 16),
                                   ),
                                   IconButton(
-                                    onPressed: () => increaseQty(item),
-                                    icon: const Icon(Icons.add_circle_outline),
+                                    onPressed: disableAction
+                                        ? null
+                                        : () => increaseQty(item),
+                                    icon: const Icon(
+                                      Icons.add_circle_outline,
+                                    ),
                                   ),
                                   const Spacer(),
                                   Text(
@@ -496,7 +862,9 @@ class _CashierPageState extends State<CashierPage> {
                                     ),
                                   ),
                                   IconButton(
-                                    onPressed: () => removeItem(item),
+                                    onPressed: disableAction
+                                        ? null
+                                        : () => removeItem(item),
                                     icon: const Icon(
                                       Icons.delete,
                                       color: Colors.red,
@@ -540,15 +908,112 @@ class _CashierPageState extends State<CashierPage> {
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
-              onPressed: showPaymentDialog,
-              child: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('Checkout'),
+              onPressed: disableAction ? null : showPaymentDialog,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: (_isCheckoutProcessing || _isBluetoothPrintProcessing)
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Checkout'),
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  PopupMenuButton<String> buildMoreMenu() {
+    return PopupMenuButton<String>(
+      onSelected: (value) async {
+        switch (value) {
+          case 'settings':
+            await openSettingsPage();
+            break;
+          case 'printer':
+            await openPrinterPage();
+            break;
+          case 'users':
+            await openUsersPage();
+            break;
+          case 'menus':
+            await openMenuManagement();
+            break;
+          case 'history':
+            await openOrderHistory();
+            break;
+          case 'reports':
+            await openReportPage();
+            break;
+          case 'refresh':
+            refreshMenus();
+            break;
+          case 'logout':
+            await logoutUser();
+            break;
+        }
+      },
+      itemBuilder: (context) {
+        final items = <PopupMenuEntry<String>>[];
+
+        if (isAdmin) {
+          items.add(
+            const PopupMenuItem(
+              value: 'settings',
+              child: Text('Pengaturan Toko'),
+            ),
+          );
+          items.add(
+            const PopupMenuItem(
+              value: 'printer',
+              child: Text('Printer Bluetooth'),
+            ),
+          );
+          items.add(
+            const PopupMenuItem(
+              value: 'users',
+              child: Text('Manajemen Akun Kasir'),
+            ),
+          );
+          items.add(
+            const PopupMenuItem(
+              value: 'menus',
+              child: Text('Manajemen Menu'),
+            ),
+          );
+          items.add(
+            const PopupMenuItem(
+              value: 'reports',
+              child: Text('Laporan Penjualan'),
+            ),
+          );
+        }
+
+        items.add(
+          const PopupMenuItem(
+            value: 'history',
+            child: Text('Riwayat Transaksi'),
+          ),
+        );
+        items.add(
+          const PopupMenuItem(
+            value: 'refresh',
+            child: Text('Refresh Menu'),
+          ),
+        );
+        items.add(const PopupMenuDivider());
+        items.add(
+          const PopupMenuItem(
+            value: 'logout',
+            child: Text('Logout'),
+          ),
+        );
+
+        return items;
+      },
     );
   }
 
@@ -560,24 +1025,18 @@ class _CashierPageState extends State<CashierPage> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Kasir ULU Coffe'),
+            title: Text(storeName),
             actions: [
-              IconButton(
-                onPressed: openReportPage,
-                icon: const Icon(Icons.assessment),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    '$activeUserName (${isAdmin ? 'Admin' : 'Kasir'})',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
               ),
-              IconButton(
-                onPressed: openOrderHistory,
-                icon: const Icon(Icons.receipt_long),
-              ),
-              IconButton(
-                onPressed: refreshMenus,
-                icon: const Icon(Icons.refresh),
-              ),
-              IconButton(
-                onPressed: openMenuManagement,
-                icon: const Icon(Icons.menu_book),
-              ),
+              buildMoreMenu(),
             ],
           ),
           body: FutureBuilder<List<Map<String, dynamic>>>(
@@ -588,43 +1047,28 @@ class _CashierPageState extends State<CashierPage> {
               }
 
               if (snapshot.hasError) {
-                return Center(
-                  child: Text('Terjadi error: ${snapshot.error}'),
-                );
+                return Center(child: Text('Terjadi error: ${snapshot.error}'));
               }
 
               final menus = snapshot.data ?? [];
 
               if (menus.isEmpty) {
-                return const Center(
-                  child: Text('Belum ada menu aktif'),
-                );
+                return const Center(child: Text('Belum ada menu aktif'));
               }
 
               if (isTablet) {
                 return Row(
                   children: [
-                    Expanded(
-                      flex: 3,
-                      child: buildMenuGrid(menus, true),
-                    ),
-                    SizedBox(
-                      width: 360,
-                      child: buildCartPanel(),
-                    ),
+                    Expanded(flex: 3, child: buildMenuGrid(menus, true)),
+                    SizedBox(width: 360, child: buildCartPanel()),
                   ],
                 );
               }
 
               return Column(
                 children: [
-                  Expanded(
-                    child: buildMenuGrid(menus, false),
-                  ),
-                  SizedBox(
-                    height: 320,
-                    child: buildCartPanel(),
-                  ),
+                  Expanded(child: buildMenuGrid(menus, false)),
+                  SizedBox(height: 320, child: buildCartPanel()),
                 ],
               );
             },
